@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Par インタプリタ</title>
+<meta name="claude:search" content="コードゴルフ専用言語Parのブラウザ版インタプリタ。コードと入力を書くとその場で実行し、出力・スタックのトレース・バイト数を表示する。スタック指向で1文字1命令。Jellyや05AB1Eに似た系統。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#eef2ec;--fg:#16251b;--mut:#5d6f62;--pn:#fbfdf9;--ln:#c5d1c3;--ac:#1c6b3a;--er:#b3261e;--ok:#e1eedd;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1a13;--fg:#dbe8dc;--mut:#8aa08e;--pn:#16251b;--ln:#2b4031;--ac:#6fd08c;--er:#ff8a80;--ok:#1d3425}}
+:root[data-theme="dark"]{--bg:#0f1a13;--fg:#dbe8dc;--mut:#8aa08e;--pn:#16251b;--ln:#2b4031;--ac:#6fd08c;--er:#ff8a80;--ok:#1d3425}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.25rem;margin:0 0 2px}
+p.s{margin:0 0 16px;color:var(--mut);font-size:.9rem}
+.m,textarea,pre,td{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+.hd{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.by{font-size:2.6rem;line-height:1;font-weight:700;color:var(--ac)}
+.by small{font-size:.85rem;font-weight:400;color:var(--mut);margin-left:4px}
+label{display:block;font-size:.85rem;color:var(--mut);margin:14px 0 4px}
+textarea{width:100%;background:var(--pn);color:var(--fg);border:1px solid var(--ln);border-radius:6px;padding:10px;font-size:1rem;resize:vertical}
+#c{min-height:84px;font-size:1.15rem}
+#i{min-height:56px}
+textarea:focus,button:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+button,select{font:inherit;font-size:.9rem;padding:6px 12px;border-radius:6px;border:1px solid var(--ln);background:var(--pn);color:var(--fg)}
+button.p{background:var(--ac);color:var(--bg);border-color:var(--ac)}
+pre{margin:0;background:var(--pn);border:1px solid var(--ln);border-radius:6px;padding:10px;min-height:48px;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto}
+pre.e{color:var(--er);border-color:var(--er)}
+.st{font-size:.8rem;color:var(--mut);margin-top:6px}
+.tw{overflow-x:auto;max-height:300px;border:1px solid var(--ln);border-radius:6px;background:var(--pn)}
+table{border-collapse:collapse;width:100%;font-size:.85rem}
+td,th{padding:3px 10px;border-bottom:1px solid var(--ln);text-align:left;white-space:nowrap}
+th{color:var(--mut);font-weight:400;font-family:inherit}
+details{margin-top:18px}summary{cursor:pointer;color:var(--mut);font-size:.9rem}
+.ref td:first-child{color:var(--ac);font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<div class="hd"><div><h1>Par インタプリタ</h1><p class="s" style="margin:0">コードゴルフ専用のスタック言語</p></div><div class="by m"><span id="by">0</span><small>bytes</small></div></div>
+<label for="c">コード（先頭が @ なら入力の各行ごとに実行）</label>
+<textarea id="c" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+<label for="i">入力（stdin）</label>
+<textarea id="i" spellcheck="false"></textarea>
+<div class="bar"><button class="p" id="run">実行</button><select id="ex" aria-label="サンプル"></select><label style="margin:0;display:inline"><input type="checkbox" id="tr"> スタックのトレース</label></div>
+<label>出力</label>
+<pre id="o"></pre>
+<div class="st" id="st"></div>
+<div id="tw" hidden><label>トレース（トップレベルの命令ごと。右端がスタックのトップ）</label><div class="tw"><table id="tb"></table></div></div>
+<details><summary>命令一覧</summary>
+<div class="tw" style="margin-top:8px"><table class="ref">
+<tr><td>0-9</td><td>数値（連続で1つ。区切りは空白）</td></tr>
+<tr><td>"…</td><td>文字列（閉じ引用符は省略可）</td></tr>
+<tr><td>'c 'a'z</td><td>1文字 / 文字範囲</td></tr>
+<tr><td>A-Z</td><td>10〜35（R は範囲命令）</td></tr>
+<tr><td>+ - * / % ^</td><td>算術。リスト・文字列に対応。引数1個なら、リストは畳み込み、スカラーは自身との演算</td></tr>
+<tr><td>= &lt; &gt; ! \</td><td>等しい / 小さい / 大きい / 否定 / 割り切れる（真は1）</td></tr>
+<tr><td>d x p</td><td>複製 / 交換 / 捨てる</td></tr>
+<tr><td>r R</td><td>範囲 1..n / 0..n-1</td></tr>
+<tr><td>{…} f{…}</td><td>各要素に適用 / フィルタ（ブロック内は要素だけのスタック）</td></tr>
+<tr><td>s o v l</td><td>合計 / ソート / 逆順 / 長さ</td></tr>
+<tr><td>?</td><td>条件 a b を積んで c? a : b</td></tr>
+<tr><td>|</td><td>上が偽（0・空）なら1つ下の値を採用</td></tr>
+</table></div></details>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+class PE extends Error{constructor(m,p){super(m);this.p=p}}
+const num=v=>typeof v=='number'?v:(typeof v=='string'&&v.trim()!==''&&!isNaN(v)?+v:NaN);
+const tru=v=>Array.isArray(v)?v.length>0:typeof v=='string'?v!=='':!!v;
+function parse(src){
+ let i=0;
+ function seq(){const out=[];
+  while(i<src.length){const c=src[i],p=i;
+   if(c=='}'){i++;return out}
+   if(/\s/.test(c)){i++;continue}
+   if(/\d/.test(c)){let j=i;while(/\d/.test(src[j]||''))j++;out.push({t:'v',v:+src.slice(i,j),p,s:src.slice(i,j)});i=j;continue}
+   if(c=='"'){let j=i+1;while(j<src.length&&src[j]!='"')j++;out.push({t:'v',v:src.slice(i+1,j),p,s:src.slice(i,j+1)});i=j+1;continue}
+   if(c=="'"){const a=src[i+1];if(a===undefined)throw new PE("' の後に文字が必要です",p);
+    if(src[i+2]=="'"&&src[i+3]!==undefined){let s='';for(let k=a.codePointAt(0),e=src[i+3].codePointAt(0),d=k<=e?1:-1;k!=e+d&&s.length<9999;k+=d)s+=String.fromCodePoint(k);out.push({t:'v',v:s,p,s:src.slice(i,i+4)});i+=4}
+    else{out.push({t:'v',v:a,p,s:"'"+a});i+=2}continue}
+   if(c=='{'){i++;const b=seq();out.push({t:'b',b,p,s:src.slice(p,i)});continue}
+   if(/[A-QS-Z]/.test(c)){out.push({t:'v',v:c.charCodeAt(0)-55,p,s:c});i++;continue}
+   out.push({t:'o',v:c,p,s:c});i++}
+  return out}
+ let r=seq();while(i<src.length)r=r.concat(seq());return r}
+function bin(f,a,b){const A=Array.isArray(a),B=Array.isArray(b);
+ if(A||B){const n=A&&B?Math.min(a.length,b.length):A?a.length:b.length;return Array.from({length:n},(_,k)=>bin(f,A?a[k]:a,B?b[k]:b))}
+ return f(a,b)}
+const rep=(s,n)=>s.repeat(Math.max(0,Math.floor(n))||0);
+const OPS={
+ '+':(a,b)=>{const x=num(a),y=num(b);return(typeof a=='string'&&typeof b=='string')||isNaN(x)||isNaN(y)?''+a+b:x+y},
+ '-':(a,b)=>num(a)-num(b),
+ '*':(a,b)=>typeof a=='string'&&typeof b=='number'?rep(a,b):typeof b=='string'&&typeof a=='number'?rep(b,a):num(a)*num(b),
+ '/':(a,b)=>num(a)/num(b),
+ '%':(a,b)=>{const y=num(b);return((num(a)%y)+y)%y},
+ '^':(a,b)=>Math.pow(num(a),num(b)),
+ '<':(a,b)=>(typeof a=='string'&&typeof b=='string'?a<b:num(a)<num(b))?1:0,
+ '>':(a,b)=>(typeof a=='string'&&typeof b=='string'?a>b:num(a)>num(b))?1:0,
+ '\\':(a,b)=>num(a)%num(b)==0?1:0};
+const eq=(a,b)=>Array.isArray(a)&&Array.isArray(b)?(JSON.stringify(a)==JSON.stringify(b)?1:0):(Array.isArray(a)||Array.isArray(b))?bin(eq,a,b):(a===b||(!isNaN(num(a))&&num(a)==num(b)))?1:0;
+function exec(k,st,cx){
+ const need=n=>{if(st.length<n)throw new PE(`スタックが足りません（'${k.s}' は ${n} 個必要、現在 ${st.length} 個）`,k.p)};
+ if(k.t=='v'){st.push(k.v);return}
+ if(k.t=='b'){need(1);const top=st.pop(),src=Array.isArray(top)?top:typeof top=='string'?Array.from(top):[top],f=cx.f;cx.f=false;const out=[];
+  for(const e of src){const sub=[e];runp(k.b,sub,cx,0);if(!sub.length)throw new PE('ブロックが値を返しませんでした',k.p);const r=sub[sub.length-1];if(f){if(tru(r))out.push(e)}else out.push(r)}
+  st.push(out);return}
+ const c=k.v;
+ if(OPS[c]||c=='='){const f=c=='='?eq:OPS[c];need(1);
+  if(st.length==1){const b=st.pop();if(Array.isArray(b)&&c!='='&&c!='<'&&c!='>'&&c!='\\'){if(!b.length)throw new PE('空のリストは畳み込めません',k.p);st.push(b.reduce((x,y)=>bin(f,x,y)))}else st.push(c=='='?eq(b,b):bin(f,b,b))}
+  else{const b=st.pop(),a=st.pop();st.push(c=='='?eq(a,b):bin(f,a,b))}return}
+ switch(c){
+ case'd':need(1);st.push(st[st.length-1]);break;
+ case'x':{need(2);const b=st.pop(),a=st.pop();st.push(b,a);break}
+ case'p':need(1);st.pop();break;
+ case'r':case'R':{need(1);const n=Math.floor(num(st.pop()));if(isNaN(n))throw new PE('範囲には数値が必要です',k.p);if(n>1e6)throw new PE('範囲が大きすぎます（上限 1,000,000）',k.p);st.push(Array.from({length:Math.max(0,n)},(_,j)=>c=='r'?j+1:j));break}
+ case's':{need(1);const v=st.pop();st.push(Array.isArray(v)?v.reduce((x,y)=>OPS['+'](x,y),0):v);break}
+ case'o':{need(1);const v=st.pop();const srt=a=>a.every(x=>typeof x=='number')?a.slice().sort((x,y)=>x-y):a.slice().sort();st.push(typeof v=='string'?srt(Array.from(v)).join(''):Array.isArray(v)?srt(v):v);break}
+ case'v':{need(1);const v=st.pop();st.push(typeof v=='string'?Array.from(v).reverse().join(''):Array.isArray(v)?v.slice().reverse():+Array.from(String(Math.abs(v))).reverse().join('')*Math.sign(v));break}
+ case'l':{need(1);const v=st.pop();st.push(Array.isArray(v)?v.length:Array.from(String(v)).length);break}
+ case'!':{need(1);st.push(bin(a=>tru(a)?0:1,st.pop(),0));break}
+ case'?':{need(3);const b=st.pop(),a=st.pop(),q=st.pop();st.push(tru(q)?a:b);break}
+ case'|':{need(2);const b=st.pop(),a=st.pop();st.push(tru(b)?b:a);break}
+ case'f':cx.f=true;break;
+ default:throw new PE(`未定義の命令 '${c}'`,k.p)}}
+function runp(prog,st,cx,top){
+ for(const k of prog){
+  if(++cx.n>cx.max)throw new PE('ステップ数の上限（2,000,000）を超えました。無限ループの可能性があります',k.p);
+  exec(k,st,cx);
+  if(top&&cx.tr)cx.tr.push([k.s,st.map(show)])}}
+function show(v){
+ if(Array.isArray(v))return'['+v.slice(0,8).map(show).join(',')+(v.length>8?`,…${v.length}`:'')+']';
+ if(typeof v=='string')return JSON.stringify(v.length>24?v.slice(0,24)+'…':v);
+ return fmt(v)}
+function fmt(v){if(Array.isArray(v))return v.map(x=>Array.isArray(x)?x.map(fmt).join(' '):fmt(x)).join('\n');
+ if(typeof v=='number'){if(Number.isInteger(v))return String(v);return String(+v.toPrecision(12))}return String(v)}
+function parseIn(t){t=t.replace(/\r?\n$/,'');const w=t.split(/\s+/).filter(Boolean);
+ if(w.length&&w.every(x=>!isNaN(x)))return w.length==1&&!/\s/.test(t.trim())?+w[0]:w.map(Number);return t}
+function runOnce(prog,inp,cx){const st=[parseIn(inp)];runp(prog,st,cx,1);return st.length?fmt(st[st.length-1]):''}
+function go(){
+ const src=$('c').value,inp=$('i').value,o=$('o'),t0=performance.now();
+ $('by').textContent=new TextEncoder().encode(src).length;
+ const cx={n:0,max:2e6,f:false,tr:$('tr').checked?[]:null};
+ try{let out;
+  if(src[0]=='@'){const prog=parse(src.slice(1));out=inp.split(/\r?\n/).filter(l=>l!=='').map(l=>{cx.tr=null;return runOnce(prog,l,cx)}).join('\n')}
+  else out=runOnce(parse(src),inp,cx);
+  o.className='';o.textContent=out;
+  $('st').textContent=`${Array.from(src).length}文字・${cx.n}ステップ・${(performance.now()-t0).toFixed(1)}ms`;
+  $('tw').hidden=!cx.tr;
+  if(cx.tr)$('tb').innerHTML='<tr><th>命令</th><th>スタック</th></tr>'+cx.tr.slice(0,300).map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1].join('  '))}</td></tr>`).join('');
+ }catch(e){o.className='e';
+  o.textContent=(e instanceof PE?`エラー（${e.p+1}文字目）: `:'内部エラー: ')+e.message;
+  $('st').textContent='';$('tw').hidden=true}}
+const esc=s=>s.replace(/[&<>]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[m]));
+const EX=[['サンプル…','',''],['cat（空のプログラム）','','Hello'],['Hello, World!','"Hello, World!',''],['1〜nの合計','r+','10'],['nの階乗','r*','5'],['1〜nの2乗','r{*}','5'],['入力の合計','+','3 4 5'],['各要素を2倍','2*','1 2 3'],['回文判定','dv=','racecar'],['a〜z',"'a'z",''],['FizzBuzz','r{dd3\\"Fizz"*x5\\"Buzz"*+|','15']];
+$('ex').innerHTML=EX.map((e,k)=>`<option value="${k}">${esc(e[0])}</option>`).join('');
+$('ex').onchange=e=>{const x=EX[e.target.value];if(+e.target.value){$('c').value=x[1];$('i').value=x[2];go()}};
+$('run').onclick=go;$('tr').onchange=go;$('c').oninput=go;$('i').oninput=go;
+$('c').onkeydown=$('i').onkeydown=e=>{if(e.key=='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();go()}};
+$('c').value=EX[10][1];$('i').value='15';go();
+</script>
+</body>
+</html>
